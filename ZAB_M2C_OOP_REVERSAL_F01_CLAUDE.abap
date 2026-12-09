@@ -6,14 +6,7 @@
 *& Include ZAB_M2C_OOP_REVERSAL_F01
 *&---------------------------------------------------------------------*
 
-*&---------------------------------------------------------------------*
-*& Form F_GET_DATA
-*&---------------------------------------------------------------------*
-*& Step 1: Find Order of Payment groups (Contract Account + Series No.)
-*&         with CF/GD records in the posting date range.
-*& Step 2: Fetch ALL CF/GD records of those groups, so that every
-*&         document of a group is displayed (group cannot be split).
-*&---------------------------------------------------------------------*
+
 FORM f_get_data.
 
   DATA: lt_key TYPE gty_t_key.
