@@ -566,30 +566,42 @@ FORM set_group_status USING is_grp  TYPE gty_alv
 ENDFORM.
 
 *----------------------------------------------------------------------*
-* Audit log - ZDT_M2C_ORDP_LOG (series + next counter), incl. spool no.
-* and print T-code.  Print count of the form tables is NOT updated.
+* Audit log - ZDT_M2C_ORDP_LOG, incl. spool no. and print T-code.
+* Next counter is derived per Order Of (series) + Form ID + Company
+* Code + Business Place.  Print count of the form tables is NOT updated.
 *----------------------------------------------------------------------*
 FORM write_log USING it_log   TYPE gty_t_log
                      iv_spool TYPE rspoid.
   DATA(lt_log) = it_log.
 
-  SELECT series, counter
+  SELECT series, form_id, bukrs, bupla, counter
     FROM zdt_m2c_ordp_log
     FOR ALL ENTRIES IN @lt_log
-    WHERE series = @lt_log-series
+    WHERE series  = @lt_log-series
+      AND form_id = @lt_log-form_id
+      AND bukrs   = @lt_log-bukrs
+      AND bupla   = @lt_log-bupla
     INTO TABLE @DATA(lt_last).
 
-  SORT lt_last BY series ASCENDING counter DESCENDING.
-  DELETE ADJACENT DUPLICATES FROM lt_last COMPARING series.
+  SORT lt_last BY series form_id bukrs bupla ASCENDING counter DESCENDING.
+  DELETE ADJACENT DUPLICATES FROM lt_last COMPARING series form_id bukrs bupla.
 
   LOOP AT lt_log ASSIGNING FIELD-SYMBOL(<l>).
-    READ TABLE lt_last ASSIGNING FIELD-SYMBOL(<last>) WITH KEY series = <l>-series.
+    READ TABLE lt_last ASSIGNING FIELD-SYMBOL(<last>)
+         WITH KEY series  = <l>-series
+                  form_id = <l>-form_id
+                  bukrs   = <l>-bukrs
+                  bupla   = <l>-bupla.
     IF sy-subrc = 0.
       <l>-counter  = <last>-counter + 1.
       <last>-counter = <l>-counter.
     ELSE.
       <l>-counter = 1.
-      APPEND VALUE #( series = <l>-series counter = <l>-counter ) TO lt_last.
+      APPEND VALUE #( series  = <l>-series
+                      form_id = <l>-form_id
+                      bukrs   = <l>-bukrs
+                      bupla   = <l>-bupla
+                      counter = <l>-counter ) TO lt_last.
     ENDIF.
     <l>-spool = iv_spool.
   ENDLOOP.
