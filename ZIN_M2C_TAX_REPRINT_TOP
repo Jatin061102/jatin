@@ -1,0 +1,70 @@
+*&---------------------------------------------------------------------*
+*& Include ZIN_M2C_TAX_REPRINT_TOP - types, constants, global data
+*&---------------------------------------------------------------------*
+
+*----------------------------------------------------------------------*
+* ALV output row (one structure for all three form types)
+*----------------------------------------------------------------------*
+TYPES: BEGIN OF gty_alv,
+         sel             TYPE char1,                 " checkbox
+         locked          TYPE abap_bool,             " row not selectable
+         celltype        TYPE salv_t_int4_column,
+         bukrs           TYPE bukrs,
+         vkont           TYPE vkont_kk,
+         sernum          TYPE char16,                " ZZOOPNUM / ZZACKNUM / ZZCINVNUM
+         opbel           TYPE opbel_kk,
+         budat           TYPE budat,
+         blart           TYPE blart_kk,
+         clearing_cfgd   TYPE opbel_kk,              " AR / CI: cleared document
+         opupw           TYPE opupw_kk,
+         opupk           TYPE opupk_kk,
+         opupz           TYPE opupz_kk,
+         reversed_by_doc TYPE opbel_kk,              " AR / CI only
+         bupla           TYPE bupla,
+         betrw           TYPE betrw_kk,              " OOP amount / AR-CI cleared amount
+         waers           TYPE waers,                 " AR / CI only
+         form_type       TYPE char30,                " AR / CI only
+         print_status    TYPE char10,
+         current_status  TYPE char255,
+         form_id         TYPE zde_m2c_formid,
+         form_name       TYPE zde_m2c_form_name,
+       END OF gty_alv,
+       gty_t_alv TYPE STANDARD TABLE OF gty_alv WITH EMPTY KEY,
+       gty_t_log TYPE STANDARD TABLE OF zdt_m2c_ordp_log WITH EMPTY KEY.
+
+*----------------------------------------------------------------------*
+* Constants
+*----------------------------------------------------------------------*
+CONSTANTS: gc_tcode      TYPE sy-tcode   VALUE 'ZTR_M2C_TAX_REPRINT',
+           gc_form_oop   TYPE fpname     VALUE 'ZAF_M2C_ORD_PAYMENT_FORM',
+           gc_pfstatus   TYPE sypfkey    VALUE 'ZALV_STATUS',
+           gc_msg_group  TYPE char80     VALUE 'Select All Documents of Receipt Number',
+           gc_msg_ok     TYPE char80     VALUE 'Successful',
+           gc_msg_sched  TYPE char80     VALUE 'Scheduled in background'.
+
+CONSTANTS: BEGIN OF gc_status,
+             valid     TYPE zdt_m2c_ord_lett-print_status VALUE 'VALID',
+             valid_max TYPE zdt_m2c_ord_lett-print_status VALUE 'VALID MAX',
+             invalid   TYPE zdt_m2c_ord_lett-print_status VALUE 'INVALID',
+             cancelled TYPE zdt_m2c_ord_lett-print_status VALUE 'CANCELLED',
+           END OF gc_status.
+
+*----------------------------------------------------------------------*
+* Global data
+*----------------------------------------------------------------------*
+CLASS lcl_handler DEFINITION DEFERRED.
+
+DATA: gt_alv     TYPE gty_t_alv,
+      go_alv     TYPE REF TO cl_salv_table,
+      go_handler TYPE REF TO lcl_handler,
+      gv_tcode   TYPE sy-tcode,
+      gv_spool   TYPE rspoid.
+
+* Anchors for selection-screen fields
+DATA: gv_bukrs TYPE bukrs,
+      gv_budat TYPE budat,
+      gv_vkont TYPE vkont_kk,
+      gv_opbel TYPE opbel_kk,
+      gv_fnum  TYPE char16,
+      gv_tb1   TYPE char80,
+      gv_tb2   TYPE char80.

@@ -1,0 +1,88 @@
+*&---------------------------------------------------------------------*
+*& Include ZM2C_TAX_REPRINT_E01 - events
+*&---------------------------------------------------------------------*
+*&---------------------------------------------------------------------*
+*& Include ZM2C_TAX_REPRINT_E01 - ALV handler class and events
+*&---------------------------------------------------------------------*
+CLASS lcl_handler DEFINITION FINAL.
+  PUBLIC SECTION.
+    METHODS on_link_click
+      FOR EVENT link_click OF cl_salv_events_table
+      IMPORTING row column.
+    METHODS on_added_function
+      FOR EVENT added_function OF cl_salv_events
+      IMPORTING e_salv_function.
+ENDCLASS.
+
+CLASS lcl_handler IMPLEMENTATION.
+
+  METHOD on_link_click.
+    CHECK column = 'SEL'.
+    READ TABLE gt_alv ASSIGNING FIELD-SYMBOL(<r>) INDEX row.
+    IF sy-subrc = 0 AND <r>-locked IS INITIAL.
+      <r>-sel = COND #( WHEN <r>-sel = abap_true THEN abap_false ELSE abap_true ).
+    ENDIF.
+    go_alv->refresh( refresh_mode = if_salv_c_refresh=>soft ).
+  ENDMETHOD.
+
+  METHOD on_added_function.
+    CASE e_salv_function.
+      WHEN 'ZALL'.                       " select all (selectable rows only)
+        LOOP AT gt_alv ASSIGNING FIELD-SYMBOL(<a>) WHERE locked IS INITIAL.
+          <a>-sel = abap_true.
+        ENDLOOP.
+        go_alv->refresh( refresh_mode = if_salv_c_refresh=>soft ).
+
+      WHEN 'ZDELL'.                      " deselect all
+        LOOP AT gt_alv ASSIGNING <a> WHERE locked IS INITIAL.
+          <a>-sel = abap_false.
+        ENDLOOP.
+        go_alv->refresh( refresh_mode = if_salv_c_refresh=>soft ).
+
+      WHEN 'PDF' OR 'PREVIEW'.
+        PERFORM process_selected USING e_salv_function.
+
+      WHEN 'BACKGROUND'.
+        PERFORM schedule_job.
+    ENDCASE.
+  ENDMETHOD.
+
+ENDCLASS.
+
+*----------------------------------------------------------------------*
+* Program events
+*----------------------------------------------------------------------*
+INITIALIZATION.
+  PERFORM check_authority.
+  PERFORM set_texts.
+
+AT SELECTION-SCREEN.
+  IF sy-ucomm = 'ONLI'.
+    PERFORM validate_input.
+  ENDIF.
+
+START-OF-SELECTION.
+  gv_tcode = COND #( WHEN sy-tcode IS INITIAL THEN gc_tcode ELSE sy-tcode ).
+
+  IF sy-batch = abap_true AND p_key IS NOT INITIAL.
+*   Job started from the ALV Background button
+    PERFORM run_job.
+
+  ELSEIF sy-batch = abap_true AND p_back = abap_true.
+*   Job started from the selection screen (Background radio button)
+    PERFORM run_job_all.
+
+  ELSEIF p_back = abap_true.
+*   Background radio button + F8 -> schedule the job
+    PERFORM schedule_from_screen.
+
+  ELSE.
+*   Foreground (default) - as before
+    PERFORM validate_input.
+    PERFORM get_data.
+    IF gt_alv IS INITIAL.
+      MESSAGE 'No records found for the selection criteria.' TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
+    ENDIF.
+    PERFORM alv_display.
+  ENDIF.

@@ -1,0 +1,905 @@
+*&---------------------------------------------------------------------*
+*& Include ZIN_M2C_TAX_REPRINT_F01 - subroutines
+*&---------------------------------------------------------------------*
+
+*----------------------------------------------------------------------*
+* Authorization
+*----------------------------------------------------------------------*
+FORM check_authority.
+  AUTHORITY-CHECK OBJECT 'S_TCODE' ID 'TCD' FIELD gc_tcode.
+  IF sy-subrc <> 0.
+    MESSAGE 'You are not authorized to use transaction ZTR_M2C_TAX_REPRINT.'
+            TYPE 'S' DISPLAY LIKE 'E'.
+    LEAVE PROGRAM.
+  ENDIF.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* Selection screen texts
+*----------------------------------------------------------------------*
+FORM set_texts.
+  gv_tb1 = 'Selection Criteria'.
+  gv_tb2 = 'Form Type'.
+*  gv_tb3 = 'Processing Mode'.
+  %_s_bukrs_%_app_%-text = 'Company Code'.
+  %_s_budat_%_app_%-text = 'Posting Date'.
+  %_s_vkont_%_app_%-text = 'Contract Account'.
+  %_s_opbel_%_app_%-text = 'Document Number'.
+  %_s_fnum_%_app_%-text  = 'Form Number'.
+  %_p_bupla_%_app_%-text = 'Business Place'.
+  %_p_oop_%_app_%-text   = 'Order Of Payment/Charge Invoice'.
+  %_p_ack_%_app_%-text   = 'Acknowledgment Receipt'.
+  %_p_cin_%_app_%-text   = 'Cash Invoice-Connection Fee'.
+  %_p_fore_%_app_%-text = 'Foreground'.
+  %_p_back_%_app_%-text = 'Background'.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* Selection screen validation (FS rules)
+*----------------------------------------------------------------------*
+FORM validate_input.
+  IF s_bukrs[] IS INITIAL.
+    MESSAGE 'Company Code is mandatory.' TYPE 'E'.
+  ENDIF.
+  IF s_budat[] IS INITIAL.
+    MESSAGE 'Posting Date is mandatory.' TYPE 'E'.
+  ENDIF.
+  IF s_vkont[] IS INITIAL AND p_bupla IS INITIAL
+     AND s_opbel[] IS INITIAL AND s_fnum[] IS INITIAL.
+    MESSAGE 'Enter at least one of: Contract Account, Business Place, Document Number, Form Number.'
+            TYPE 'E'.
+  ENDIF.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* Read data (explicit field lists, no SELECT in loops)
+*----------------------------------------------------------------------*
+FORM get_data.
+  DATA lr_bupla TYPE RANGE OF bupla.
+
+  CLEAR gt_alv.
+  IF p_bupla IS NOT INITIAL.
+    lr_bupla = VALUE #( ( sign = 'I' option = 'EQ' low = p_bupla ) ).
+  ENDIF.
+
+  IF p_oop = abap_true.
+*   Order of Payment / Charge Invoice
+    SELECT bukrs, opbel, blart, opupw, opupk, opupz, vkont, form_id,
+           form_name, bupla, budat, zzoopnum, print_status, betrw
+      FROM zdt_m2c_ord_lett
+      WHERE bukrs    IN @s_bukrs
+        AND budat    IN @s_budat
+        AND vkont    IN @s_vkont
+        AND bupla    IN @lr_bupla
+        AND opbel    IN @s_opbel
+        AND zzoopnum IN @s_fnum
+      INTO TABLE @DATA(lt_ord).
+
+    LOOP AT lt_ord ASSIGNING FIELD-SYMBOL(<o>).
+      APPEND VALUE gty_alv( bukrs        = <o>-bukrs        opbel     = <o>-opbel
+                            blart        = <o>-blart        opupw     = <o>-opupw
+                            opupk        = <o>-opupk        opupz     = <o>-opupz
+                            vkont        = <o>-vkont        form_id   = <o>-form_id
+                            form_name    = <o>-form_name    bupla     = <o>-bupla
+                            budat        = <o>-budat        sernum    = <o>-zzoopnum
+                            print_status = <o>-print_status betrw     = <o>-betrw )
+             TO gt_alv.
+    ENDLOOP.
+
+  ELSE.
+*   Acknowledgement Receipt / Cash Invoice
+    SELECT bukrs, vkont, opbel, bupla, zzacknum, zzcinvnum, zzformid, cfgd,
+           opupw, opupk, opupz, zzform_name, blart, budat, clearing_amount,
+           waers, reversed_by_doc, zzprtstat
+      FROM zdt_m2c_ack_cinv
+      WHERE bukrs IN @s_bukrs
+        AND budat IN @s_budat
+        AND vkont IN @s_vkont
+        AND bupla IN @lr_bupla
+        AND opbel IN @s_opbel
+        AND ( zzacknum IN @s_fnum OR zzcinvnum IN @s_fnum )
+      INTO TABLE @DATA(lt_ack).
+
+    LOOP AT lt_ack ASSIGNING FIELD-SYMBOL(<a>).
+*     Same rule as the original program: ACK number filled = Acknowledgement
+      IF p_ack = abap_true AND <a>-zzacknum IS INITIAL.
+        CONTINUE.
+      ENDIF.
+      IF p_cin = abap_true AND <a>-zzacknum IS NOT INITIAL.
+        CONTINUE.
+      ENDIF.
+      APPEND VALUE gty_alv( bukrs           = <a>-bukrs          vkont     = <a>-vkont
+                            opbel           = <a>-opbel          bupla     = <a>-bupla
+                            sernum          = COND #( WHEN <a>-zzacknum IS NOT INITIAL
+                                                      THEN <a>-zzacknum ELSE <a>-zzcinvnum )
+                            form_id         = <a>-zzformid       clearing_cfgd = <a>-cfgd
+                            opupw           = <a>-opupw          opupk     = <a>-opupk
+                            opupz           = <a>-opupz          form_name = <a>-zzform_name
+                            blart           = <a>-blart          budat     = <a>-budat
+                            betrw           = <a>-clearing_amount waers    = <a>-waers
+                            reversed_by_doc = <a>-reversed_by_doc
+                            print_status    = <a>-zzprtstat
+                            form_type       = COND #( WHEN p_ack = abap_true
+                                                      THEN 'Acknowledgement Form'
+                                                      ELSE 'Cash Invoice Form' ) )
+             TO gt_alv.
+    ENDLOOP.
+
+*   Cleared amount comes from the cleared FI-CA item (as in original)
+    IF gt_alv IS NOT INITIAL.
+      SELECT opbel, augbl, augbt
+*        FROM dfkkop
+        FROM ZI_M2C_DFKKOP
+        FOR ALL ENTRIES IN @gt_alv
+        WHERE opbel = @gt_alv-clearing_cfgd
+          AND augbl = @gt_alv-opbel
+          AND hvorg = '0020'
+          AND tvorg = '0020'
+        INTO TABLE @DATA(lt_clear).
+
+      LOOP AT gt_alv ASSIGNING FIELD-SYMBOL(<c>).
+        READ TABLE lt_clear ASSIGNING FIELD-SYMBOL(<cl>)
+             WITH KEY opbel = <c>-clearing_cfgd augbl = <c>-opbel.
+        IF sy-subrc = 0.
+          <c>-betrw = <cl>-augbt.
+        ENDIF.
+      ENDLOOP.
+    ENDIF.
+  ENDIF.
+
+  SORT gt_alv BY vkont sernum opbel opupw opupk opupz.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* Checkbox cell type per FS table:
+*  Valid / Valid Max / Invalid WITH series number -> selectable
+*  Cancelled, or any status without series number -> greyed out
+*----------------------------------------------------------------------*
+FORM set_cell_type CHANGING cs_row TYPE gty_alv.
+  DATA ls_ct TYPE salv_s_int4_column.
+
+  CLEAR cs_row-celltype.
+
+  IF cs_row-sernum IS INITIAL
+     OR ( cs_row-print_status <> gc_status-valid
+      AND cs_row-print_status <> gc_status-valid_max
+      AND cs_row-print_status <> gc_status-invalid ).
+    cs_row-locked = abap_true.
+    ls_ct-value   = if_salv_c_cell_type=>checkbox.            " greyed out
+  ELSE.
+    cs_row-locked = abap_false.
+    ls_ct-value   = if_salv_c_cell_type=>checkbox_hotspot.    " clickable
+  ENDIF.
+
+  ls_ct-columnname = 'SEL'.
+  APPEND ls_ct TO cs_row-celltype.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* ALV display (toolbar from GUI status ZALV_STATUS: select all,
+* deselect all, preview, print, background)
+*----------------------------------------------------------------------*
+FORM alv_display.
+  DATA: lo_cols    TYPE REF TO cl_salv_columns_table,
+        lo_col_chk TYPE REF TO cl_salv_column_table,
+        lv_header  TYPE lvc_title.
+
+  LOOP AT gt_alv ASSIGNING FIELD-SYMBOL(<r>).
+    PERFORM set_cell_type CHANGING <r>.
+  ENDLOOP.
+
+  TRY.
+      cl_salv_table=>factory(
+        IMPORTING r_salv_table = go_alv
+        CHANGING  t_table      = gt_alv ).
+    CATCH cx_salv_msg INTO DATA(lx_msg).
+      MESSAGE lx_msg->get_text( ) TYPE 'E'.
+  ENDTRY.
+
+  IF sy-batch = abap_false.
+    go_handler = NEW #( ).
+    DATA(lo_events) = go_alv->get_event( ).
+    SET HANDLER go_handler->on_link_click     FOR lo_events.
+    SET HANDLER go_handler->on_added_function FOR lo_events.
+  ENDIF.
+
+  lv_header = COND #( WHEN p_oop = abap_true THEN 'Order of Payment / Charge Invoice - Reprint'
+                      WHEN p_ack = abap_true THEN 'Acknowledgement Receipt - Reprint'
+                      ELSE                        'Cash Invoice - Reprint' ).
+
+  TRY.
+      go_alv->get_display_settings( )->set_striped_pattern( abap_true ).
+      go_alv->get_display_settings( )->set_list_header( lv_header ).
+
+      lo_cols = go_alv->get_columns( ).
+      lo_cols->set_optimize( abap_true ).
+      lo_cols->set_cell_type_column( 'CELLTYPE' ).
+
+      IF sy-batch = abap_false.
+        go_alv->set_screen_status( report        = sy-repid
+                                   pfstatus      = gc_pfstatus
+                                   set_functions = cl_salv_table=>c_functions_all ).
+
+      ENDIF.
+
+      lo_col_chk ?= lo_cols->get_column( 'SEL' ).
+      lo_col_chk->set_cell_type( if_salv_c_cell_type=>checkbox_hotspot ).
+    CATCH cx_salv_not_found cx_salv_data_error.
+  ENDTRY.
+
+* Column texts / visibility (no "Total Prints" column - not needed here)
+  PERFORM set_col USING 'SEL'             'Check'            5  sy-batch.
+  PERFORM set_col USING 'LOCKED'          ''                 0  abap_true.
+  PERFORM set_col USING 'BUKRS'           'Company Code'     8  abap_false.
+  PERFORM set_col USING 'VKONT'           'Contract Account' 14 abap_false.
+  PERFORM set_col USING 'SERNUM'          'Form Number'      20 abap_false.
+  PERFORM set_col USING 'OPBEL'           'Document Number'  15 abap_false.
+  PERFORM set_col USING 'BUDAT'           'Posting Date'     12 abap_false.
+  PERFORM set_col USING 'BLART'           'Doc. Type'        8  abap_false.
+  PERFORM set_col USING 'CLEARING_CFGD'   'Cleared Document' 15 p_oop.
+  PERFORM set_col USING 'OPUPW'           'Rep. Item'        9  abap_false.
+  PERFORM set_col USING 'OPUPK'           'Item'             6  abap_false.
+  PERFORM set_col USING 'OPUPZ'           'Subitem'          8  abap_false.
+  PERFORM set_col USING 'REVERSED_BY_DOC' 'Reversal Doc.'    15 p_oop.
+  PERFORM set_col USING 'BUPLA'           'Business Place'   8  abap_false.
+  PERFORM set_col USING 'BETRW'           'Amount'           15 abap_false.
+  PERFORM set_col USING 'WAERS'           'Currency'         8  p_oop.
+  PERFORM set_col USING 'FORM_TYPE'       'Form Type'        22 p_oop.
+  PERFORM set_col USING 'PRINT_STATUS'    'Status'           12 abap_false.
+  PERFORM set_col USING 'CURRENT_STATUS'  'Current Status'   40 abap_false.
+  PERFORM set_col USING 'FORM_ID'         ''                 0  abap_true.
+  PERFORM set_col USING 'FORM_NAME'       ''                 0  abap_true.
+
+  go_alv->display( ).
+ENDFORM.
+
+FORM set_col USING iv_name TYPE lvc_fname
+                   iv_text TYPE csequence
+                   iv_len  TYPE lvc_outlen
+                   iv_hide TYPE abap_bool.
+  DATA: lv_s TYPE scrtext_s,
+        lv_m TYPE scrtext_m,
+        lv_l TYPE scrtext_l.
+
+  TRY.
+      DATA(lo_col) = go_alv->get_columns( )->get_column( iv_name ).
+      IF iv_hide = abap_true.
+        lo_col->set_technical( abap_true ).
+        RETURN.
+      ENDIF.
+      lv_s = iv_text.
+      lv_m = iv_text.
+      lv_l = iv_text.
+      lo_col->set_short_text( lv_s ).
+      lo_col->set_medium_text( lv_m ).
+      lo_col->set_long_text( lv_l ).
+      lo_col->set_output_length( iv_len ).
+    CATCH cx_salv_not_found.
+  ENDTRY.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* Toolbar: Print (PDF) / Preview
+*----------------------------------------------------------------------*
+FORM process_selected USING iv_ucomm TYPE salv_de_function.
+  DATA: lv_ok   TYPE abap_bool,
+        lv_mode TYPE char1.
+
+  LOOP AT gt_alv ASSIGNING FIELD-SYMBOL(<r>).
+    CLEAR <r>-current_status.
+  ENDLOOP.
+
+  IF NOT line_exists( gt_alv[ sel = abap_true locked = abap_false ] ).
+    MESSAGE 'Select at least one record.' TYPE 'S' DISPLAY LIKE 'W'.
+    RETURN.
+  ENDIF.
+
+  PERFORM validate_groups CHANGING lv_ok.
+  IF lv_ok = abap_false.
+    go_alv->refresh( refresh_mode = if_salv_c_refresh=>full ).
+    RETURN.
+  ENDIF.
+
+  lv_mode = COND #( WHEN iv_ucomm = 'PREVIEW' THEN 'V' ELSE 'P' ).
+  PERFORM print_forms USING lv_mode.
+
+  go_alv->refresh( refresh_mode = if_salv_c_refresh=>full ).
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* All records belonging together must be selected together
+* Group = contract account + form number + form id (+ posting date for
+* Order of Payment).  Locked rows are ignored.
+*----------------------------------------------------------------------*
+FORM validate_groups CHANGING cv_ok TYPE abap_bool.
+  cv_ok = abap_true.
+
+  LOOP AT gt_alv ASSIGNING FIELD-SYMBOL(<s>)
+       WHERE sel = abap_true AND locked IS INITIAL.
+
+    LOOP AT gt_alv ASSIGNING FIELD-SYMBOL(<o>)
+         WHERE sel = space AND locked IS INITIAL
+           AND vkont   = <s>-vkont
+           AND sernum  = <s>-sernum
+           AND form_id = <s>-form_id.
+      IF p_oop = abap_true AND <o>-budat <> <s>-budat.
+        CONTINUE.
+      ENDIF.
+      <o>-current_status = gc_msg_group.
+      cv_ok = abap_false.
+    ENDLOOP.
+
+  ENDLOOP.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* Print / preview the selected forms
+*   iv_mode: P = print to spool (dialog), V = preview, B = background spool
+* Watermark flag is NEVER set; print count / status / series numbers of
+* the original tables are NEVER touched.  Only the log table is written.
+*----------------------------------------------------------------------*
+FORM print_forms USING iv_mode TYPE char1.
+  TYPES: BEGIN OF lty_pair,
+           cfgd  TYPE opbel_kk,
+           opbel TYPE opbel_kk,
+         END OF lty_pair.
+
+  DATA: ls_output     TYPE sfpoutputparams,
+        ls_docpar     TYPE sfpdocparams,
+        ls_formoutput TYPE fpformoutput,
+        ls_fp_result  TYPE sfpjoboutput,
+        lv_fm_name    TYPE rs38l_fnam,
+        lv_fname      TYPE fpname,
+        lv_water_mark TYPE char1,                   " always blank = no watermark
+        lv_total      TYPE augbt_kk,
+        lt_opbel      TYPE STANDARD TABLE OF zst_m2c_opbel,
+        lt_pair       TYPE STANDARD TABLE OF lty_pair,
+        lt_log        TYPE gty_t_log.
+
+  CLEAR gv_spool.
+
+* One form per group
+  DATA(lt_grp) = gt_alv.
+  DELETE lt_grp WHERE sel <> abap_true OR locked IS NOT INITIAL.
+  IF lt_grp IS INITIAL.
+    RETURN.
+  ENDIF.
+  SORT lt_grp BY vkont sernum form_id budat.
+  IF p_oop = abap_true.
+    DELETE ADJACENT DUPLICATES FROM lt_grp COMPARING vkont sernum form_id budat.
+  ELSE.
+    DELETE ADJACENT DUPLICATES FROM lt_grp COMPARING vkont sernum form_id.
+  ENDIF.
+
+* Cleared items for the AR / CI form total (one read for all rows)
+  IF p_oop = abap_false.
+    DATA(lt_cl) = gt_alv.
+    DELETE lt_cl WHERE sel <> abap_true OR locked IS NOT INITIAL.
+    IF lt_cl IS NOT INITIAL.
+      SELECT opbel, augbl, augbt
+*        FROM dfkkop
+        FROM ZI_M2C_DFKKOP
+        FOR ALL ENTRIES IN @lt_cl
+        WHERE opbel = @lt_cl-clearing_cfgd
+          AND augbl = @lt_cl-opbel
+          AND hvorg = '0020'
+          AND tvorg = '0020'
+        INTO TABLE @DATA(lt_dfkkop).
+    ENDIF.
+  ENDIF.
+
+* Output parameters
+  IF iv_mode = 'B'.
+    ls_docpar-langu    = 'EN'.
+    ls_docpar-country  = 'IN'.
+    ls_output-dest     = p_pdest.
+    ls_output-preview  = abap_false.
+    ls_output-reqnew   = abap_true.
+    ls_output-reqimm   = abap_false.        " keep in spool (SP01)
+    ls_output-reqfinal = abap_true.
+    ls_output-reqdel   = abap_false.
+  ELSE.
+    ls_docpar-langu    = sy-langu.
+    ls_docpar-country  = 'IN'.
+    ls_output-dest     = 'LOCL'.
+    ls_output-nodialog = abap_true.
+    ls_output-preview = abap_true.
+*    ELSE.
+*    IF iv_mode = 'V'.
+*      ls_output-preview = abap_true.
+*    ELSE.
+*      ls_output-preview = abap_false.
+**      ls_output-reqnew  = abap_true.
+**      ls_output-reqimm  = abap_false.
+*      ls_output-getpdf = 'M'.
+*    ENDIF.
+  ENDIF.
+
+  CALL FUNCTION 'FP_JOB_OPEN'
+    CHANGING
+      ie_outputparams = ls_output
+    EXCEPTIONS
+      cancel          = 1
+      usage_error     = 2
+      system_error    = 3
+      internal_error  = 4
+      OTHERS          = 5.
+  IF sy-subrc <> 0.
+    LOOP AT lt_grp ASSIGNING FIELD-SYMBOL(<e>).
+      PERFORM set_group_status USING <e> 'Print job could not be opened'.
+    ENDLOOP.
+    RETURN.
+  ENDIF.
+
+  LOOP AT lt_grp ASSIGNING FIELD-SYMBOL(<g>).
+    CLEAR: lt_opbel, lt_pair, lv_total.
+
+*   Documents of the group (+ cleared items for AR / CI)
+    LOOP AT gt_alv ASSIGNING FIELD-SYMBOL(<r>)
+         WHERE sel = abap_true AND locked IS INITIAL
+           AND vkont   = <g>-vkont
+           AND sernum  = <g>-sernum
+           AND form_id = <g>-form_id.
+      IF p_oop = abap_true AND <r>-budat <> <g>-budat.
+        CONTINUE.
+      ENDIF.
+      APPEND VALUE zst_m2c_opbel( opbel = <r>-opbel ) TO lt_opbel.
+      APPEND VALUE lty_pair( cfgd = <r>-clearing_cfgd opbel = <r>-opbel ) TO lt_pair.
+    ENDLOOP.
+    SORT lt_opbel BY opbel.
+    DELETE ADJACENT DUPLICATES FROM lt_opbel COMPARING opbel.
+
+    IF p_oop = abap_false.
+      SORT lt_pair BY cfgd opbel.
+      DELETE ADJACENT DUPLICATES FROM lt_pair COMPARING cfgd opbel.
+      LOOP AT lt_pair ASSIGNING FIELD-SYMBOL(<p>).
+        LOOP AT lt_dfkkop ASSIGNING FIELD-SYMBOL(<d>)
+             WHERE opbel = <p>-cfgd AND augbl = <p>-opbel.
+          lv_total = lv_total + <d>-augbt.
+        ENDLOOP.
+      ENDLOOP.
+    ENDIF.
+
+*   Form name: Order of Payment form is fixed, AR / CI form is on the record
+    IF p_oop = abap_true.
+      lv_fname = gc_form_oop.
+    ELSE.
+      lv_fname = <g>-form_name.
+    ENDIF.
+
+    TRY.
+        CALL FUNCTION 'FP_FUNCTION_MODULE_NAME'
+          EXPORTING
+            i_name     = lv_fname
+          IMPORTING
+            e_funcname = lv_fm_name.
+      CATCH cx_fp_api_repository cx_fp_api_internal cx_fp_api_usage INTO DATA(lx_fp).
+        PERFORM set_group_status USING <g> 'Form not found'.
+        CONTINUE.
+    ENDTRY.
+
+    IF p_oop = abap_true.
+      CALL FUNCTION lv_fm_name
+        EXPORTING
+          /1bcdwb/docparams  = ls_docpar
+          iv_opnum           = <g>-sernum
+          gv_print           = lv_water_mark
+          lv_vkont           = <g>-vkont
+          lt_opbel           = lt_opbel
+        IMPORTING
+          /1bcdwb/formoutput = ls_formoutput
+        EXCEPTIONS
+          usage_error        = 1
+          system_error       = 2
+          internal_error     = 3
+          OTHERS             = 4.
+    ELSE.
+      CALL FUNCTION lv_fm_name
+        EXPORTING
+          /1bcdwb/docparams  = ls_docpar
+          iv_opnum           = <g>-sernum
+          gv_print           = lv_water_mark
+          lv_vkont           = <g>-vkont
+          lt_opbel           = lt_opbel
+          lv_augbt_total     = lv_total
+        IMPORTING
+          /1bcdwb/formoutput = ls_formoutput
+        EXCEPTIONS
+          usage_error        = 1
+          system_error       = 2
+          internal_error     = 3
+          OTHERS             = 4.
+    ENDIF.
+
+    IF sy-subrc <> 0.
+      PERFORM set_group_status USING <g> 'Form generation failed'.
+      CONTINUE.
+    ENDIF.
+
+    PERFORM set_group_status USING <g> gc_msg_ok.
+
+    IF iv_mode <> 'V'.
+      APPEND VALUE zdt_m2c_ordp_log( series      = <g>-sernum
+                                     form_id     = <g>-form_id
+                                     bukrs       = <g>-bukrs
+                                     bupla       = <g>-bupla
+                                     print_date  = sy-datum
+                                     print_time  = sy-uzeit
+                                     printed_by  = sy-uname
+                                     status      = <g>-print_status
+                                     print_tcode = gv_tcode ) TO lt_log.
+    ENDIF.
+  ENDLOOP.
+
+  CALL FUNCTION 'FP_JOB_CLOSE'
+    IMPORTING
+      e_result       = ls_fp_result
+    EXCEPTIONS
+      usage_error    = 1
+      system_error   = 2
+      internal_error = 3
+      OTHERS         = 4.
+  IF sy-subrc <> 0.
+    MESSAGE 'Spool / print job could not be closed.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  READ TABLE ls_fp_result-spoolids INTO gv_spool INDEX 1.
+
+  IF lt_log IS NOT INITIAL.
+    PERFORM write_log USING lt_log gv_spool.
+  ENDIF.
+ENDFORM.
+
+FORM set_group_status USING is_grp  TYPE gty_alv
+                            iv_text TYPE csequence.
+  LOOP AT gt_alv ASSIGNING FIELD-SYMBOL(<r>)
+       WHERE sel = abap_true AND locked IS INITIAL
+         AND vkont   = is_grp-vkont
+         AND sernum  = is_grp-sernum
+         AND form_id = is_grp-form_id.
+    IF p_oop = abap_true AND <r>-budat <> is_grp-budat.
+      CONTINUE.
+    ENDIF.
+    <r>-current_status = iv_text.
+  ENDLOOP.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* Audit log - ZDT_M2C_ORDP_LOG (series + next counter), incl. spool no.
+* and print T-code.  Print count of the form tables is NOT updated.
+*----------------------------------------------------------------------*
+FORM write_log USING it_log   TYPE gty_t_log
+                     iv_spool TYPE rspoid.
+  DATA(lt_log) = it_log.
+
+  SELECT series, counter
+    FROM zdt_m2c_ordp_log
+    FOR ALL ENTRIES IN @lt_log
+    WHERE series = @lt_log-series
+    INTO TABLE @DATA(lt_last).
+
+  SORT lt_last BY series ASCENDING counter DESCENDING.
+  DELETE ADJACENT DUPLICATES FROM lt_last COMPARING series.
+
+  LOOP AT lt_log ASSIGNING FIELD-SYMBOL(<l>).
+    READ TABLE lt_last ASSIGNING FIELD-SYMBOL(<last>) WITH KEY series = <l>-series.
+    IF sy-subrc = 0.
+      <l>-counter  = <last>-counter + 1.
+      <last>-counter = <l>-counter.
+    ELSE.
+      <l>-counter = 1.
+      APPEND VALUE #( series = <l>-series counter = <l>-counter ) TO lt_last.
+    ENDIF.
+    <l>-spool = iv_spool.
+  ENDLOOP.
+
+  MODIFY zdt_m2c_ordp_log FROM TABLE lt_log.
+  COMMIT WORK.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* Toolbar: Background - selection is parked in INDX, the same report is
+* submitted as a job; the job prints all forms into a spool
+*----------------------------------------------------------------------*
+FORM schedule_job.
+  DATA: lv_jobname  TYPE tbtcjob-jobname VALUE 'ZM2C_TAX_REPRINT',
+        lv_jobcount TYPE tbtcjob-jobcount,
+*        lv_released TYPE abap_bool,
+        lv_key      TYPE indx-srtfd,
+        lv_ok       TYPE abap_bool.
+
+*  DATA: ls_pri   TYPE pri_params,
+*        lv_valid TYPE c LENGTH 1.
+
+  LOOP AT gt_alv ASSIGNING FIELD-SYMBOL(<r>).
+    CLEAR <r>-current_status.
+  ENDLOOP.
+
+  IF NOT line_exists( gt_alv[ sel = abap_true locked = abap_false ] ).
+    MESSAGE 'Select at least one record.' TYPE 'S' DISPLAY LIKE 'W'.
+    RETURN.
+  ENDIF.
+
+  PERFORM validate_groups CHANGING lv_ok.
+  IF lv_ok = abap_false.
+    go_alv->refresh( refresh_mode = if_salv_c_refresh=>full ).
+    RETURN.
+  ENDIF.
+
+  TRY.
+      lv_key = cl_system_uuid=>create_uuid_c22_static( ).
+    CATCH cx_uuid_error.
+      MESSAGE 'Could not create a key for the background job.' TYPE 'S' DISPLAY LIKE 'E'.
+      RETURN.
+  ENDTRY.
+
+  DATA(lt_exp) = gt_alv.
+  DELETE lt_exp WHERE sel <> abap_true OR locked IS NOT INITIAL.
+  EXPORT gt_exp FROM lt_exp TO DATABASE indx(zm) ID lv_key.
+*
+*  CALL FUNCTION 'JOB_OPEN'
+*    EXPORTING
+*      jobname          = lv_jobname
+*    IMPORTING
+*      jobcount         = lv_jobcount
+*    EXCEPTIONS
+*      cant_create_job  = 1
+*      invalid_job_data = 2
+*      jobname_missing  = 3
+*      OTHERS           = 4.
+*  IF sy-subrc <> 0.
+*    DELETE FROM DATABASE indx(zm) ID lv_key.
+*    COMMIT WORK.
+*    MESSAGE 'Background job could not be created.' TYPE 'S' DISPLAY LIKE 'E'.
+*    RETURN.
+*  ENDIF.
+*
+*  CALL FUNCTION 'GET_PRINT_PARAMETERS'
+*    EXPORTING
+*      destination    = p_pdest
+*      immediately    = space
+*      release        = space
+*      new_list_id    = abap_true
+*      no_dialog      = abap_true
+*    IMPORTING
+*      out_parameters = ls_pri
+*      valid          = lv_valid
+*    EXCEPTIONS
+*      OTHERS         = 1.
+*
+*  SUBMIT (sy-repid)                                      "#EC CI_SUBMIT
+*    WITH p_pdest = p_pdest
+*    WITH p_key   = lv_key
+*    WITH s_bukrs IN s_bukrs
+*    WITH s_budat IN s_budat
+*    WITH s_vkont IN s_vkont
+*    WITH s_opbel IN s_opbel
+*    WITH s_fnum  IN s_fnum
+*    WITH p_bupla = p_bupla
+*    WITH p_oop   = p_oop
+*    WITH p_ack   = p_ack
+*    WITH p_cin   = p_cin
+*    TO SAP-SPOOL SPOOL PARAMETERS ls_pri WITHOUT SPOOL DYNPRO
+*    USER sy-uname
+*    VIA JOB lv_jobname NUMBER lv_jobcount
+*    AND RETURN.
+*
+*  CALL FUNCTION 'JOB_CLOSE'
+*    EXPORTING
+*      jobcount             = lv_jobcount
+*      jobname              = lv_jobname
+*      strtimmed            = abap_true
+*    IMPORTING
+*      job_was_released     = lv_released
+*    EXCEPTIONS
+*      cant_start_immediate = 1
+*      invalid_startdate    = 2
+*      jobname_missing      = 3
+*      job_close_failed     = 4
+*      job_nosteps          = 5
+*      job_notex            = 6
+*      lock_failed          = 7
+*      OTHERS               = 8.
+*  IF sy-subrc <> 0.
+*    MESSAGE 'Background job could not be released.' TYPE 'S' DISPLAY LIKE 'E'.
+*    RETURN.
+*  ENDIF.
+*
+*  LOOP AT gt_alv ASSIGNING <r> WHERE sel = abap_true AND locked IS INITIAL.
+*    <r>-current_status = gc_msg_sched.
+*  ENDLOOP.
+*  go_alv->refresh( refresh_mode = if_salv_c_refresh=>full ).
+*
+*  MESSAGE |Background job { lv_jobname } ({ lv_jobcount }) started. Forms will be available in the spool (SP01).|
+*          TYPE 'S'.
+
+  PERFORM submit_job USING lv_key CHANGING lv_jobcount lv_ok.
+  IF lv_ok = abap_false.
+    RETURN.
+  ENDIF.
+
+  LOOP AT gt_alv ASSIGNING <r> WHERE sel = abap_true AND locked IS INITIAL.
+    <r>-current_status = gc_msg_sched.
+  ENDLOOP.
+  go_alv->refresh( refresh_mode = if_salv_c_refresh=>full ).
+
+  MESSAGE |Background job { lv_jobname } ({ lv_jobcount }) started. Forms will be available in the spool (SP01).|
+     TYPE 'S'.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* Background job step: print the parked selection into the spool
+*----------------------------------------------------------------------*
+FORM run_job.
+  CLEAR gt_alv.
+  IMPORT gt_exp TO gt_alv FROM DATABASE indx(zm) ID p_key.
+  IF sy-subrc <> 0 OR gt_alv IS INITIAL.
+    MESSAGE 'Selection for the background run was not found.' TYPE 'E'.
+  ENDIF.
+
+  PERFORM print_forms USING 'B'.
+
+  DELETE FROM DATABASE indx(zm) ID p_key.
+  COMMIT WORK.
+
+  PERFORM alv_display.
+
+*** Job log
+**  LOOP AT gt_alv ASSIGNING FIELD-SYMBOL(<r>).
+**    IF <r>-current_status = gc_msg_ok.
+**      MESSAGE |Form { <r>-sernum } / document { <r>-opbel } generated.| TYPE 'S'.
+**    ELSE.
+**      MESSAGE |Form { <r>-sernum } / document { <r>-opbel } failed: { <r>-current_status }|
+**              TYPE 'S' DISPLAY LIKE 'E'.
+**    ENDIF.
+**  ENDLOOP.
+**  IF gv_spool IS NOT INITIAL.
+**    MESSAGE |Forms stored in spool request { gv_spool }.| TYPE 'S'.
+**  ENDIF.
+
+   PERFORM write_job_log.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* Selection screen: Background radio button -> schedule the job
+*----------------------------------------------------------------------*
+FORM schedule_from_screen.
+  DATA: lv_jobcount TYPE tbtcjob-jobcount,
+        lv_ok       TYPE abap_bool.
+
+  PERFORM submit_job USING space CHANGING lv_jobcount lv_ok.
+  IF lv_ok = abap_true.
+    MESSAGE |Background job ZM2C_TAX_REPRINT ({ lv_jobcount }) started. Forms will be available in the spool (SP01).|
+      TYPE 'S'.
+  ENDIF.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* Common: create, submit and release the background job
+* iv_key filled = started from ALV button (selection parked in INDX)
+* iv_key blank  = started from selection screen (all selectable records)
+*----------------------------------------------------------------------*
+FORM submit_job USING    iv_key      TYPE indx-srtfd
+                CHANGING cv_jobcount TYPE tbtcjob-jobcount
+                         cv_ok       TYPE abap_bool.
+  DATA: lv_jobname TYPE tbtcjob-jobname VALUE 'ZM2C_TAX_REPRINT',
+        ls_pri     TYPE pri_params,
+        lv_valid   TYPE c LENGTH 1.
+
+  cv_ok = abap_false.
+  CLEAR cv_jobcount.
+
+  CALL FUNCTION 'JOB_OPEN'
+    EXPORTING
+      jobname          = lv_jobname
+    IMPORTING
+      jobcount         = cv_jobcount
+    EXCEPTIONS
+      cant_create_job  = 1
+      invalid_job_data = 2
+      jobname_missing  = 3
+      OTHERS           = 4.
+  IF sy-subrc <> 0.
+    IF iv_key IS NOT INITIAL.
+      DELETE FROM DATABASE indx(zm) ID iv_key.
+      COMMIT WORK.
+    ENDIF.
+    MESSAGE 'Background job could not be created.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  CALL FUNCTION 'GET_PRINT_PARAMETERS'
+    EXPORTING
+      destination    = p_pdest
+      immediately    = space
+      release        = space
+      new_list_id    = abap_true
+      no_dialog      = abap_true
+    IMPORTING
+      out_parameters = ls_pri
+      valid          = lv_valid
+    EXCEPTIONS
+      OTHERS         = 1.
+
+  SUBMIT (sy-repid)                                     "#EC CI_SUBMIT
+    WITH p_pdest = p_pdest
+    WITH p_key   = iv_key
+    WITH s_bukrs IN s_bukrs
+    WITH s_budat IN s_budat
+    WITH s_vkont IN s_vkont
+    WITH s_opbel IN s_opbel
+    WITH s_fnum  IN s_fnum
+    WITH p_bupla = p_bupla
+    WITH p_oop   = p_oop
+    WITH p_ack   = p_ack
+    WITH p_cin   = p_cin
+    WITH p_fore  = abap_false
+    WITH p_back  = abap_true
+    TO SAP-SPOOL SPOOL PARAMETERS ls_pri WITHOUT SPOOL DYNPRO
+    USER sy-uname
+    VIA JOB lv_jobname NUMBER cv_jobcount
+    AND RETURN.
+
+  CALL FUNCTION 'JOB_CLOSE'
+    EXPORTING
+      jobcount             = cv_jobcount
+      jobname              = lv_jobname
+      strtimmed            = abap_true
+    EXCEPTIONS
+      cant_start_immediate = 1
+      invalid_startdate    = 2
+      jobname_missing      = 3
+      job_close_failed     = 4
+      job_nosteps          = 5
+      job_notex            = 6
+      lock_failed          = 7
+      OTHERS               = 8.
+  IF sy-subrc <> 0.
+    MESSAGE 'Background job could not be released.' TYPE 'S' DISPLAY LIKE 'E'.
+    RETURN.
+  ENDIF.
+
+  cv_ok = abap_true.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* Background job step started from the selection screen:
+* read data, print all selectable records, write ALV spool
+*----------------------------------------------------------------------*
+FORM run_job_all.
+  PERFORM get_data.
+  IF gt_alv IS INITIAL.
+    MESSAGE 'No records found for the selection criteria.' TYPE 'S'.
+    RETURN.
+  ENDIF.
+
+* Select every record that is allowed to be reprinted
+  LOOP AT gt_alv ASSIGNING FIELD-SYMBOL(<r>).
+    PERFORM set_cell_type CHANGING <r>.
+    IF <r>-locked IS INITIAL.
+      <r>-sel = abap_true.
+    ENDIF.
+  ENDLOOP.
+
+  PERFORM print_forms USING 'B'.
+  PERFORM alv_display.
+  PERFORM write_job_log.
+ENDFORM.
+
+*----------------------------------------------------------------------*
+* Job log messages per record
+*----------------------------------------------------------------------*
+FORM write_job_log.
+  LOOP AT gt_alv ASSIGNING FIELD-SYMBOL(<r>) WHERE sel = abap_true.
+    IF <r>-current_status = gc_msg_ok.
+      MESSAGE |Form { <r>-sernum } / document { <r>-opbel } generated.| TYPE 'S'.
+    ELSE.
+      MESSAGE |Form { <r>-sernum } / document { <r>-opbel } failed: { <r>-current_status }|
+        TYPE 'S' DISPLAY LIKE 'E'.
+    ENDIF.
+  ENDLOOP.
+  IF gv_spool IS NOT INITIAL.
+    MESSAGE |Forms stored in spool request { gv_spool }.| TYPE 'S'.
+  ENDIF.
+ENDFORM.
